@@ -147,6 +147,7 @@ export async function viewCartForUser(user: UserRow) {
     .select({
       cartItemId: cartItems.id,
       quantity: cartItems.quantity,
+      maxTotal: cartItems.maxTotal,
       restaurantId: restaurants.id,
       restaurantName: restaurants.name,
       dishId: dishes.id,
@@ -163,12 +164,18 @@ export async function viewCartForUser(user: UserRow) {
     .where(eq(cartItems.userId, user.id));
 
   const totalAmount = rows.reduce((sum, r) => sum + r.price * r.quantity, 0);
-  const guardrails = checkCartTotalGuardrails(totalAmount, user.budget);
+  const storedMaxTotals = rows
+    .map((r) => r.maxTotal)
+    .filter((v): v is number => v != null);
+  const maxTotal =
+    storedMaxTotals.length > 0 ? Math.min(...storedMaxTotals) : null;
+  const guardrails = checkCartTotalGuardrails(totalAmount, user.budget, maxTotal);
 
   return {
     items: rows,
     totalAmount,
     budget: user.budget,
+    maxTotal,
     ...guardrails,
   };
 }
@@ -176,7 +183,8 @@ export async function viewCartForUser(user: UserRow) {
 export async function addToCartForUser(
   user: UserRow,
   dishId: string,
-  quantity: number = 1
+  quantity: number = 1,
+  maxTotal?: number
 ) {
   if (quantity < 1 || !Number.isInteger(quantity)) {
     throw new Error("Quantity must be a positive integer.");
@@ -217,10 +225,15 @@ export async function addToCartForUser(
     );
   }
 
+  const effectiveMaxTotal =
+    maxTotal !== undefined && currentCart.maxTotal !== null
+      ? Math.min(maxTotal, currentCart.maxTotal)
+      : (maxTotal ?? currentCart.maxTotal);
+
   const projectedTotal = currentCart.totalAmount + dish.price * quantity;
-  if (projectedTotal > user.budget) {
+  if (effectiveMaxTotal !== null && projectedTotal > effectiveMaxTotal) {
     throw new Error(
-      `GUARDRAIL_BLOCKED: Adding this item brings cart total to ₹${projectedTotal}, exceeding your budget of ₹${user.budget}.`
+      `GUARDRAIL_BLOCKED: Adding this item brings cart total to ₹${projectedTotal}, exceeding the request limit of ₹${effectiveMaxTotal}.`
     );
   }
 
@@ -228,7 +241,10 @@ export async function addToCartForUser(
   if (existing) {
     await db
       .update(cartItems)
-      .set({ quantity: existing.quantity + quantity })
+      .set({
+        quantity: existing.quantity + quantity,
+        ...(effectiveMaxTotal !== null ? { maxTotal: effectiveMaxTotal } : {}),
+      })
       .where(eq(cartItems.id, existing.cartItemId));
   } else {
     await db.insert(cartItems).values({
@@ -237,20 +253,26 @@ export async function addToCartForUser(
       restaurantId: dish.restaurantId,
       dishId: dish.id,
       quantity,
+      maxTotal: effectiveMaxTotal,
     });
   }
 
   return viewCartForUser(user);
 }
 
-export async function previewOrderForUser(user: UserRow) {
+export async function previewOrderForUser(user: UserRow, maxTotal?: number) {
   const cart = await viewCartForUser(user);
   if (cart.items.length === 0) {
     throw new Error("Cart is empty.");
   }
-  if (!cart.withinBudget) {
+  const effectiveMaxTotal =
+    maxTotal !== undefined && cart.maxTotal !== null
+      ? Math.min(maxTotal, cart.maxTotal)
+      : (maxTotal ?? cart.maxTotal);
+
+  if (effectiveMaxTotal !== null && cart.totalAmount > effectiveMaxTotal) {
     throw new Error(
-      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds budget ₹${user.budget}.`
+      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds request limit ₹${effectiveMaxTotal}.`
     );
   }
 
@@ -283,6 +305,9 @@ export async function previewOrderForUser(user: UserRow) {
   return {
     confirmationId,
     totalAmount: cart.totalAmount,
+    budget: user.budget,
+    overProfileBudget: cart.overProfileBudget,
+    maxTotal: effectiveMaxTotal,
     requiresHighValueConfirm,
     expiresAt: expiresAt.toISOString(),
     items: cart.items,
@@ -292,7 +317,8 @@ export async function previewOrderForUser(user: UserRow) {
 export async function placeOrderForUser(
   user: UserRow,
   confirmationId: string,
-  confirmHighValue: boolean = false
+  confirmHighValue: boolean = false,
+  confirmOverBudget: boolean = false
 ) {
   const now = new Date();
   // Atomically claim the confirmation so two simultaneous calls cannot both succeed.
@@ -325,9 +351,14 @@ export async function placeOrderForUser(
   if (conf.cartHash && computeCartHash(cart.items) !== conf.cartHash) {
     throw new Error("Cart changed after preview. Please preview_order again.");
   }
-  if (!cart.withinBudget) {
+  if (cart.exceedsMaxTotal) {
     throw new Error(
-      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds budget ₹${user.budget}.`
+      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds request limit ₹${cart.maxTotal}.`
+    );
+  }
+  if (cart.overProfileBudget && !confirmOverBudget) {
+    throw new Error(
+      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds your default budget of ₹${user.budget}. Explicit approval is required.`
     );
   }
 

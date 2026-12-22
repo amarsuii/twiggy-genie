@@ -80,18 +80,32 @@ describe("Stage 2: Guardrails & Commerce helpers", () => {
   });
 
   describe("checkCartTotalGuardrails", () => {
-    it("checks budget and ₹2,000 confirmation on cart total", () => {
+    it("checks default budget, request maxTotal, and ₹2,000 confirmation on cart total", () => {
       expect(checkCartTotalGuardrails(450, 500)).toEqual({
         withinBudget: true,
+        overProfileBudget: false,
+        exceedsMaxTotal: false,
         requiresHighValueConfirm: false,
       });
       expect(checkCartTotalGuardrails(550, 500)).toEqual({
         withinBudget: false,
+        overProfileBudget: true,
+        exceedsMaxTotal: false,
         requiresHighValueConfirm: false,
       });
-      expect(checkCartTotalGuardrails(2100, 3000)).toEqual({
-        withinBudget: true,
+      // Intent #5: budget 400, 10 paneer biryanis > 2000
+      expect(checkCartTotalGuardrails(2500, 400)).toEqual({
+        withinBudget: false,
+        overProfileBudget: true,
+        exceedsMaxTotal: false,
         requiresHighValueConfirm: true,
+      });
+      // "under 300" request: maxTotal = 300 is a hard cap
+      expect(checkCartTotalGuardrails(350, 500, 300)).toEqual({
+        withinBudget: false,
+        overProfileBudget: false,
+        exceedsMaxTotal: true,
+        requiresHighValueConfirm: false,
       });
     });
   });

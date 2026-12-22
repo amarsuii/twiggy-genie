@@ -118,17 +118,25 @@ export function checkDishSafety(
 }
 
 /**
- * Checks cart total against user budget and ₹2,000 high-value threshold.
+ * Checks cart total against user default budget, optional request maxTotal hard cap,
+ * and ₹2,000 high-value threshold.
  */
 export function checkCartTotalGuardrails(
   cartTotal: number,
-  userBudget: number
+  userBudget: number,
+  maxTotal?: number | null
 ): {
   withinBudget: boolean;
+  overProfileBudget: boolean;
+  exceedsMaxTotal: boolean;
   requiresHighValueConfirm: boolean;
 } {
+  const overProfileBudget = cartTotal > userBudget;
+  const exceedsMaxTotal = maxTotal != null && cartTotal > maxTotal;
   return {
-    withinBudget: cartTotal <= userBudget,
+    withinBudget: !overProfileBudget && !exceedsMaxTotal,
+    overProfileBudget,
+    exceedsMaxTotal,
     requiresHighValueConfirm: cartTotal > 2000,
   };
 }

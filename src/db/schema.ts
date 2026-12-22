@@ -91,6 +91,7 @@ export const cartItems = pgTable("cart_items", {
     .notNull()
     .references(() => dishes.id, { onDelete: "cascade" }),
   quantity: integer("quantity").notNull().default(1),
+  maxTotal: integer("max_total"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
