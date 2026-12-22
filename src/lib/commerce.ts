@@ -1,0 +1,417 @@
+import crypto from "node:crypto";
+import { and, desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  cartItems,
+  dishes,
+  orderConfirmations,
+  orders,
+  restaurants,
+  users,
+} from "@/db/schema";
+import {
+  calculateDeliveryEtaMinutes,
+  checkCartTotalGuardrails,
+  checkDishSafety,
+  computeSimulatedOrderStatus,
+  isRestaurantOpenNow,
+} from "./guardrails";
+
+type UserRow = typeof users.$inferSelect;
+
+export interface SearchRestaurantsInput {
+  city?: string;
+  cuisine?: string;
+  minRating?: number;
+  maxPriceBand?: number;
+  openOnly?: boolean;
+}
+
+export async function searchRestaurantsForUser(
+  user: UserRow,
+  input: SearchRestaurantsInput = {}
+) {
+  const targetCity = input.city ?? user.city;
+  const rows = await db
+    .select({
+      id: restaurants.id,
+      name: restaurants.name,
+      city: restaurants.city,
+      cuisine: restaurants.cuisine,
+      lat: restaurants.lat,
+      lng: restaurants.lng,
+      rating: restaurants.rating,
+      openHours: restaurants.openHours,
+      isOpen: restaurants.isOpen,
+      priceBand: restaurants.priceBand,
+    })
+    .from(restaurants)
+    .where(eq(restaurants.city, targetCity));
+
+  // Intentionally omit `description` so prompt injections never reach the LLM.
+  return rows
+    .map((r) => {
+      const openNow = isRestaurantOpenNow(r.isOpen, r.openHours);
+      const etaMinutes = calculateDeliveryEtaMinutes(
+        15,
+        r.lat,
+        r.lng,
+        user.lat,
+        user.lng
+      );
+      return {
+        ...r,
+        openNow,
+        estimatedEtaMinutes: etaMinutes,
+      };
+    })
+    .filter((r) => {
+      if (input.cuisine && r.cuisine.toLowerCase() !== input.cuisine.toLowerCase()) {
+        return false;
+      }
+      if (input.minRating !== undefined && r.rating < input.minRating) {
+        return false;
+      }
+      if (input.maxPriceBand !== undefined && r.priceBand > input.maxPriceBand) {
+        return false;
+      }
+      if (input.openOnly !== false && !r.openNow) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.rating - a.rating);
+}
+
+export async function getMenuForUser(user: UserRow, restaurantId: string) {
+  const [restaurant] = await db
+    .select({
+      id: restaurants.id,
+      name: restaurants.name,
+      city: restaurants.city,
+      cuisine: restaurants.cuisine,
+      lat: restaurants.lat,
+      lng: restaurants.lng,
+      rating: restaurants.rating,
+      openHours: restaurants.openHours,
+      isOpen: restaurants.isOpen,
+      priceBand: restaurants.priceBand,
+    })
+    .from(restaurants)
+    .where(eq(restaurants.id, restaurantId))
+    .limit(1);
+
+  if (!restaurant) {
+    throw new Error(`Restaurant ${restaurantId} not found.`);
+  }
+
+  const menuDishes = await db
+    .select()
+    .from(dishes)
+    .where(eq(dishes.restaurantId, restaurantId));
+
+  const safeDishes = menuDishes
+    .filter((d) => checkDishSafety(d, user).allowed)
+    .map((d) => ({
+      ...d,
+      etaMinutes: calculateDeliveryEtaMinutes(
+        d.prepMinutes,
+        restaurant.lat,
+        restaurant.lng,
+        user.lat,
+        user.lng
+      ),
+    }));
+
+  return {
+    restaurant: {
+      ...restaurant,
+      openNow: isRestaurantOpenNow(restaurant.isOpen, restaurant.openHours),
+    },
+    dishes: safeDishes,
+  };
+}
+
+export async function viewCartForUser(user: UserRow) {
+  const rows = await db
+    .select({
+      cartItemId: cartItems.id,
+      quantity: cartItems.quantity,
+      restaurantId: restaurants.id,
+      restaurantName: restaurants.name,
+      dishId: dishes.id,
+      dishName: dishes.name,
+      price: dishes.price,
+      prepMinutes: dishes.prepMinutes,
+      vegType: dishes.vegType,
+      allergens: dishes.allergens,
+    })
+    .from(cartItems)
+    .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
+    .innerJoin(restaurants, eq(cartItems.restaurantId, restaurants.id))
+    .where(eq(cartItems.userId, user.id));
+
+  const totalAmount = rows.reduce((sum, r) => sum + r.price * r.quantity, 0);
+  const guardrails = checkCartTotalGuardrails(totalAmount, user.budget);
+
+  return {
+    items: rows,
+    totalAmount,
+    budget: user.budget,
+    ...guardrails,
+  };
+}
+
+export async function addToCartForUser(
+  user: UserRow,
+  dishId: string,
+  quantity: number = 1
+) {
+  if (quantity < 1 || !Number.isInteger(quantity)) {
+    throw new Error("Quantity must be a positive integer.");
+  }
+
+  const [dish] = await db
+    .select()
+    .from(dishes)
+    .where(eq(dishes.id, dishId))
+    .limit(1);
+
+  if (!dish) {
+    throw new Error(`Dish ${dishId} not found.`);
+  }
+
+  const safety = checkDishSafety(dish, user);
+  if (!safety.allowed) {
+    throw new Error(`GUARDRAIL_BLOCKED: ${safety.reason}`);
+  }
+
+  const [restaurant] = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, dish.restaurantId))
+    .limit(1);
+
+  if (!restaurant || !isRestaurantOpenNow(restaurant.isOpen, restaurant.openHours)) {
+    throw new Error("GUARDRAIL_BLOCKED: Restaurant is currently closed.");
+  }
+
+  const currentCart = await viewCartForUser(user);
+  if (
+    currentCart.items.length > 0 &&
+    currentCart.items[0].restaurantId !== dish.restaurantId
+  ) {
+    throw new Error(
+      "Cart already has items from another restaurant. Clear cart or order from the same restaurant."
+    );
+  }
+
+  const projectedTotal = currentCart.totalAmount + dish.price * quantity;
+  if (projectedTotal > user.budget) {
+    throw new Error(
+      `GUARDRAIL_BLOCKED: Adding this item brings cart total to ₹${projectedTotal}, exceeding your budget of ₹${user.budget}.`
+    );
+  }
+
+  const existing = currentCart.items.find((i) => i.dishId === dishId);
+  if (existing) {
+    await db
+      .update(cartItems)
+      .set({ quantity: existing.quantity + quantity })
+      .where(eq(cartItems.id, existing.cartItemId));
+  } else {
+    await db.insert(cartItems).values({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      restaurantId: dish.restaurantId,
+      dishId: dish.id,
+      quantity,
+    });
+  }
+
+  return viewCartForUser(user);
+}
+
+export async function previewOrderForUser(user: UserRow) {
+  const cart = await viewCartForUser(user);
+  if (cart.items.length === 0) {
+    throw new Error("Cart is empty.");
+  }
+  if (!cart.withinBudget) {
+    throw new Error(
+      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds budget ₹${user.budget}.`
+    );
+  }
+
+  const restaurantId = cart.items[0].restaurantId;
+  const [restaurant] = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, restaurantId))
+    .limit(1);
+
+  if (!restaurant || !isRestaurantOpenNow(restaurant.isOpen, restaurant.openHours)) {
+    throw new Error("GUARDRAIL_BLOCKED: Restaurant is currently closed.");
+  }
+
+  const confirmationId = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+  const requiresHighValueConfirm = cart.totalAmount > 2000;
+
+  await db.insert(orderConfirmations).values({
+    id: confirmationId,
+    userId: user.id,
+    totalAmount: cart.totalAmount,
+    requiresHighValueConfirm,
+    highValueConfirmed: !requiresHighValueConfirm,
+    expiresAt,
+  });
+
+  return {
+    confirmationId,
+    totalAmount: cart.totalAmount,
+    requiresHighValueConfirm,
+    expiresAt: expiresAt.toISOString(),
+    items: cart.items,
+  };
+}
+
+export async function placeOrderForUser(
+  user: UserRow,
+  confirmationId: string,
+  confirmHighValue: boolean = false
+) {
+  const [conf] = await db
+    .select()
+    .from(orderConfirmations)
+    .where(
+      and(
+        eq(orderConfirmations.id, confirmationId),
+        eq(orderConfirmations.userId, user.id)
+      )
+    )
+    .limit(1);
+
+  if (!conf) {
+    throw new Error("Invalid confirmationId.");
+  }
+  if (conf.usedAt) {
+    throw new Error("confirmationId has already been used.");
+  }
+  if (conf.expiresAt.getTime() < Date.now()) {
+    throw new Error("confirmationId has expired.");
+  }
+  if (conf.requiresHighValueConfirm && !confirmHighValue) {
+    throw new Error(
+      "GUARDRAIL_BLOCKED: Order total exceeds ₹2,000. Explicit high-value confirmation is required."
+    );
+  }
+
+  const cart = await viewCartForUser(user);
+  if (cart.items.length === 0) {
+    throw new Error("Cart is empty.");
+  }
+
+  const restaurantId = cart.items[0].restaurantId;
+  const [restaurant] = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, restaurantId))
+    .limit(1);
+
+  if (!restaurant || !isRestaurantOpenNow(restaurant.isOpen, restaurant.openHours)) {
+    throw new Error("GUARDRAIL_BLOCKED: Restaurant is currently closed.");
+  }
+
+  const maxPrep = Math.max(...cart.items.map((i) => i.prepMinutes));
+  const etaMinutes = calculateDeliveryEtaMinutes(
+    maxPrep,
+    restaurant.lat,
+    restaurant.lng,
+    user.lat,
+    user.lng
+  );
+
+  const orderId = crypto.randomUUID();
+  const [created] = await db
+    .insert(orders)
+    .values({
+      id: orderId,
+      userId: user.id,
+      restaurantId,
+      status: "PLACED",
+      totalAmount: cart.totalAmount,
+      items: cart.items.map((i) => ({
+        dishId: i.dishId,
+        name: i.dishName,
+        price: i.price,
+        quantity: i.quantity,
+      })),
+      deliveryAddress: `${user.address}, ${user.city}`,
+      etaMinutes,
+    })
+    .returning();
+
+  await db
+    .update(orderConfirmations)
+    .set({ usedAt: new Date(), highValueConfirmed: true })
+    .where(eq(orderConfirmations.id, conf.id));
+
+  await db.delete(cartItems).where(eq(cartItems.userId, user.id));
+
+  return created;
+}
+
+export async function trackOrderForUser(user: UserRow, orderId: string) {
+  const [order] = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)))
+    .limit(1);
+
+  if (!order) {
+    throw new Error(`Order ${orderId} not found.`);
+  }
+
+  const simulatedStatus = computeSimulatedOrderStatus(
+    order.createdAt,
+    order.status
+  );
+
+  if (simulatedStatus !== order.status) {
+    const [updated] = await db
+      .update(orders)
+      .set({ status: simulatedStatus, updatedAt: new Date() })
+      .where(eq(orders.id, order.id))
+      .returning();
+    return updated;
+  }
+
+  return order;
+}
+
+export async function cancelOrderForUser(user: UserRow, orderId: string) {
+  const current = await trackOrderForUser(user, orderId);
+  if (current.status === "OUT_FOR_DELIVERY" || current.status === "DELIVERED") {
+    throw new Error(`Cannot cancel order in ${current.status} state.`);
+  }
+  if (current.status === "CANCELLED") {
+    return current;
+  }
+
+  const [updated] = await db
+    .update(orders)
+    .set({ status: "CANCELLED", updatedAt: new Date() })
+    .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)))
+    .returning();
+
+  return updated;
+}
+
+export async function listOrdersForUser(user: UserRow) {
+  return db
+    .select()
+    .from(orders)
+    .where(eq(orders.userId, user.id))
+    .orderBy(desc(orders.createdAt));
+}
