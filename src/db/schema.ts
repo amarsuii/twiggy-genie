@@ -100,6 +100,7 @@ export const orderConfirmations = pgTable("order_confirmations", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   totalAmount: integer("total_amount").notNull(),
+  cartHash: text("cart_hash").notNull().default(""),
   requiresHighValueConfirm: boolean("requires_high_value_confirm")
     .notNull()
     .default(false),

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import {
   cartItems,
@@ -132,6 +132,16 @@ export async function getMenuForUser(user: UserRow, restaurantId: string) {
   };
 }
 
+export function computeCartHash(
+  items: Array<{ dishId: string; quantity: number }>
+): string {
+  const canonical = items
+    .map((i) => `${i.dishId}:${i.quantity}`)
+    .sort()
+    .join("|");
+  return crypto.createHash("sha256").update(canonical).digest("hex");
+}
+
 export async function viewCartForUser(user: UserRow) {
   const rows = await db
     .select({
@@ -144,6 +154,7 @@ export async function viewCartForUser(user: UserRow) {
       price: dishes.price,
       prepMinutes: dishes.prepMinutes,
       vegType: dishes.vegType,
+      jainFriendly: dishes.jainFriendly,
       allergens: dishes.allergens,
     })
     .from(cartItems)
@@ -257,11 +268,13 @@ export async function previewOrderForUser(user: UserRow) {
   const confirmationId = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
   const requiresHighValueConfirm = cart.totalAmount > 2000;
+  const cartHash = computeCartHash(cart.items);
 
   await db.insert(orderConfirmations).values({
     id: confirmationId,
     userId: user.id,
     totalAmount: cart.totalAmount,
+    cartHash,
     requiresHighValueConfirm,
     highValueConfirmed: !requiresHighValueConfirm,
     expiresAt,
@@ -281,25 +294,23 @@ export async function placeOrderForUser(
   confirmationId: string,
   confirmHighValue: boolean = false
 ) {
+  const now = new Date();
+  // Atomically claim the confirmation so two simultaneous calls cannot both succeed.
   const [conf] = await db
-    .select()
-    .from(orderConfirmations)
+    .update(orderConfirmations)
+    .set({ usedAt: now })
     .where(
       and(
         eq(orderConfirmations.id, confirmationId),
-        eq(orderConfirmations.userId, user.id)
+        eq(orderConfirmations.userId, user.id),
+        isNull(orderConfirmations.usedAt),
+        gt(orderConfirmations.expiresAt, now)
       )
     )
-    .limit(1);
+    .returning();
 
   if (!conf) {
-    throw new Error("Invalid confirmationId.");
-  }
-  if (conf.usedAt) {
-    throw new Error("confirmationId has already been used.");
-  }
-  if (conf.expiresAt.getTime() < Date.now()) {
-    throw new Error("confirmationId has expired.");
+    throw new Error("Invalid, expired, or already used confirmationId.");
   }
   if (conf.requiresHighValueConfirm && !confirmHighValue) {
     throw new Error(
@@ -310,6 +321,28 @@ export async function placeOrderForUser(
   const cart = await viewCartForUser(user);
   if (cart.items.length === 0) {
     throw new Error("Cart is empty.");
+  }
+  if (conf.cartHash && computeCartHash(cart.items) !== conf.cartHash) {
+    throw new Error("Cart changed after preview. Please preview_order again.");
+  }
+  if (!cart.withinBudget) {
+    throw new Error(
+      `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds budget ₹${user.budget}.`
+    );
+  }
+
+  for (const item of cart.items) {
+    const safety = checkDishSafety(
+      {
+        vegType: item.vegType,
+        jainFriendly: item.jainFriendly,
+        allergens: item.allergens,
+      },
+      user
+    );
+    if (!safety.allowed) {
+      throw new Error(`GUARDRAIL_BLOCKED: ${safety.reason}`);
+    }
   }
 
   const restaurantId = cart.items[0].restaurantId;
@@ -354,7 +387,7 @@ export async function placeOrderForUser(
 
   await db
     .update(orderConfirmations)
-    .set({ usedAt: new Date(), highValueConfirmed: true })
+    .set({ highValueConfirmed: true })
     .where(eq(orderConfirmations.id, conf.id));
 
   await db.delete(cartItems).where(eq(cartItems.userId, user.id));
