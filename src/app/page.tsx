@@ -165,12 +165,20 @@ export default function HomePage() {
     <main style={{ maxWidth: 640, margin: "32px auto", padding: 24, background: "#fff", border: "1px solid #e4e4e7", borderRadius: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <h1 style={{ margin: 0 }}>Twiggy Genie — Profile</h1>
-        <button
-          onClick={handleLogout}
-          style={{ padding: "6px 12px", border: "1px solid #d4d4d8", background: "#fff", borderRadius: 4, cursor: "pointer" }}
-        >
-          Log out
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          <a
+            href="/chat"
+            style={{ padding: "6px 12px", background: "#ea580c", color: "#fff", textDecoration: "none", borderRadius: 4 }}
+          >
+            Open Genie Chat
+          </a>
+          <button
+            onClick={handleLogout}
+            style={{ padding: "6px 12px", border: "1px solid #d4d4d8", background: "#fff", borderRadius: 4, cursor: "pointer" }}
+          >
+            Log out
+          </button>
+        </div>
       </div>
       <p style={{ color: "#52525b" }}>Signed in as {user.email}</p>
 
