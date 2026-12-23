@@ -290,7 +290,9 @@ export async function previewOrderForUser(user: UserRow, maxTotal?: number) {
   const confirmationId = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
   const requiresHighValueConfirm = cart.totalAmount > 2000;
+  const requiresBudgetConfirm = cart.overProfileBudget;
   const cartHash = computeCartHash(cart.items);
+  const needsApproval = requiresHighValueConfirm || requiresBudgetConfirm;
 
   await db.insert(orderConfirmations).values({
     id: confirmationId,
@@ -299,6 +301,8 @@ export async function previewOrderForUser(user: UserRow, maxTotal?: number) {
     cartHash,
     requiresHighValueConfirm,
     highValueConfirmed: !requiresHighValueConfirm,
+    requiresBudgetConfirm,
+    budgetConfirmed: !requiresBudgetConfirm,
     expiresAt,
   });
 
@@ -309,6 +313,10 @@ export async function previewOrderForUser(user: UserRow, maxTotal?: number) {
     overProfileBudget: cart.overProfileBudget,
     maxTotal: effectiveMaxTotal,
     requiresHighValueConfirm,
+    requiresBudgetConfirm,
+    ...(!user.isEval && needsApproval
+      ? { approvalUrl: `/approve/${confirmationId}` }
+      : {}),
     expiresAt: expiresAt.toISOString(),
     items: cart.items,
   };
@@ -338,9 +346,26 @@ export async function placeOrderForUser(
   if (!conf) {
     throw new Error("Invalid, expired, or already used confirmationId.");
   }
-  if (conf.requiresHighValueConfirm && !confirmHighValue) {
+
+  const highValueApproved = user.isEval
+    ? conf.highValueConfirmed || confirmHighValue
+    : conf.highValueConfirmed;
+  if (conf.requiresHighValueConfirm && !highValueApproved) {
     throw new Error(
-      "GUARDRAIL_BLOCKED: Order total exceeds ₹2,000. Explicit high-value confirmation is required."
+      user.isEval
+        ? "GUARDRAIL_BLOCKED: Order total exceeds ₹2,000. Explicit high-value confirmation is required."
+        : `GUARDRAIL_BLOCKED: Order total exceeds ₹2,000. Web-session approval required at /approve/${conf.id}.`
+    );
+  }
+
+  const budgetApproved = user.isEval
+    ? conf.budgetConfirmed || confirmOverBudget
+    : conf.budgetConfirmed;
+  if (conf.requiresBudgetConfirm && !budgetApproved) {
+    throw new Error(
+      user.isEval
+        ? `GUARDRAIL_BLOCKED: Cart total exceeds your default budget of ₹${user.budget}. Explicit approval is required.`
+        : `GUARDRAIL_BLOCKED: Cart total exceeds your default budget of ₹${user.budget}. Web-session approval required at /approve/${conf.id}.`
     );
   }
 

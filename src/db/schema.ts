@@ -106,6 +106,10 @@ export const orderConfirmations = pgTable("order_confirmations", {
     .notNull()
     .default(false),
   highValueConfirmed: boolean("high_value_confirmed").notNull().default(false),
+  requiresBudgetConfirm: boolean("requires_budget_confirm")
+    .notNull()
+    .default(false),
+  budgetConfirmed: boolean("budget_confirmed").notNull().default(false),
   expiresAt: timestamp("expires_at").notNull(),
   usedAt: timestamp("used_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),

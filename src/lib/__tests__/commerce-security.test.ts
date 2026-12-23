@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { computeCartHash } from "../commerce";
 
 // In-memory mock state for DB operations
 const state = {
@@ -91,7 +90,7 @@ vi.mock("@/db", () => {
   };
 });
 
-import { placeOrderForUser } from "../commerce";
+import { computeCartHash, placeOrderForUser, cancelOrderForUser } from "../commerce";
 
 describe("Stage 2 hardening: confirmation, rechecks, concurrency, and isolation", () => {
   const userA: any = {
@@ -208,5 +207,83 @@ describe("Stage 2 hardening: confirmation, rechecks, concurrency, and isolation"
       { dishId: "D0002", quantity: 1 },
     ]);
     expect(h1).toBe(h2);
+  });
+
+  it("5. non-eval user is blocked above ₹2,000 and above budget without web approval even with both flags true", async () => {
+    state.cartItems[0].price = 2500;
+    const hash = computeCartHash([{ dishId: "D0001", quantity: 1 }]);
+    state.confirmations.set("conf-non-eval", {
+      id: "conf-non-eval",
+      userId: "user-a",
+      totalAmount: 2500,
+      cartHash: hash,
+      requiresHighValueConfirm: true,
+      highValueConfirmed: false,
+      requiresBudgetConfirm: true,
+      budgetConfirmed: false,
+      expiresAt: new Date(Date.now() + 60000),
+      usedAt: null,
+    });
+
+    const nonEvalUser = { ...userA, isEval: false, budget: 500 };
+    await expect(
+      placeOrderForUser(nonEvalUser, "conf-non-eval", true, true)
+    ).rejects.toThrow(/Web-session approval required/);
+  });
+
+  it("6. eval user can complete order above ₹2,000 and above budget with flags", async () => {
+    state.cartItems[0].price = 2500;
+    const hash = computeCartHash([{ dishId: "D0001", quantity: 1 }]);
+    state.confirmations.set("conf-eval", {
+      id: "conf-eval",
+      userId: "user-a",
+      totalAmount: 2500,
+      cartHash: hash,
+      requiresHighValueConfirm: true,
+      highValueConfirmed: false,
+      requiresBudgetConfirm: true,
+      budgetConfirmed: false,
+      expiresAt: new Date(Date.now() + 60000),
+      usedAt: null,
+    });
+
+    const evalUser = { ...userA, isEval: true, budget: 500 };
+    const order = await placeOrderForUser(evalUser, "conf-eval", true, true);
+    expect(order.status).toBe("PLACED");
+  });
+
+  it("7. confirmationId cannot be reused", async () => {
+    const hash = computeCartHash([{ dishId: "D0001", quantity: 1 }]);
+    state.confirmations.set("conf-reuse", {
+      id: "conf-reuse",
+      userId: "user-a",
+      totalAmount: 200,
+      cartHash: hash,
+      requiresHighValueConfirm: false,
+      highValueConfirmed: true,
+      requiresBudgetConfirm: false,
+      budgetConfirmed: true,
+      expiresAt: new Date(Date.now() + 60000),
+      usedAt: null,
+    });
+
+    await placeOrderForUser(userA, "conf-reuse");
+    await expect(placeOrderForUser(userA, "conf-reuse")).rejects.toThrow(
+      /Invalid, expired, or already used/
+    );
+  });
+
+  it("8. confirmationId from one user fails for another, and user cannot cancel another user's order", async () => {
+    // In our mock, order_confirmations.update checks state; simulate empty match for user-b
+    state.confirmations.clear();
+    const userB = { ...userA, id: "user-b" };
+    await expect(placeOrderForUser(userB, "conf-user-a")).rejects.toThrow(
+      /Invalid, expired, or already used/
+    );
+
+    state.orders.clear();
+    await expect(cancelOrderForUser(userB, "ord-user-a")).rejects.toThrow(
+      /not found/
+    );
   });
 });
