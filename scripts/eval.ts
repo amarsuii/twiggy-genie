@@ -44,9 +44,7 @@ async function callMcpTool(token: string, name: string, args: Record<string, unk
   return text ? JSON.parse(text) : json.result;
 }
 
-async function generateWithRetry(
-  fn: () => Promise<Awaited<ReturnType<typeof generateText>>>
-) {
+async function generateWithRetry<T>(fn: () => Promise<T>): Promise<{ res: T; activeMs: number }> {
   let activeMs = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
     const t0 = Date.now();
