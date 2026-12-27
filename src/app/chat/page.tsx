@@ -33,7 +33,7 @@ export default function ChatPage() {
       .catch(() => {});
   }, []);
 
-  const { messages, sendMessage, status } = useChat({
+  const { messages, sendMessage, status, error, regenerate } = useChat({
     transport: new DefaultChatTransport({ api: "/api/chat" }),
     onFinish: () => refreshCart(),
   });
@@ -117,6 +117,18 @@ export default function ChatPage() {
               })}
             </div>
           ))}
+          {error && (
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, color: "#b91c1c", fontSize: 14, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <span>Error: {error.message || "Request failed. Please try again."}</span>
+              <button
+                type="button"
+                onClick={() => regenerate()}
+                style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: 4, cursor: "pointer", whiteSpace: "nowrap" }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: "flex", gap: 8, marginTop: 12 }}>

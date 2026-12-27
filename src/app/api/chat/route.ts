@@ -36,6 +36,9 @@ export async function POST(req: Request) {
     }),
     messages: await convertToModelMessages(messages),
     stopWhen: stepCountIs(GENIE_STEP_LIMIT),
+    onError: ({ error }) => {
+      console.error("Chat stream error:", error);
+    },
     tools: {
       search_restaurants: tool({
         description: "Search open restaurants in the user's city.",
@@ -108,5 +111,7 @@ export async function POST(req: Request) {
     },
   });
 
-  return result.toUIMessageStreamResponse();
+  return result.toUIMessageStreamResponse({
+    onError: (err) => (err instanceof Error ? err.message : String(err)),
+  });
 }
