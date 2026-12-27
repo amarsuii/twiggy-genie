@@ -23,8 +23,9 @@ export async function POST(req: Request) {
 
   const { messages }: { messages: UIMessage[] } = await req.json();
 
+  const modelId = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
   const result = streamText({
-    model: google("gemini-2.5-flash"),
+    model: google(modelId),
     system: `You are Twiggy Genie, a helpful food-ordering assistant for ${user.city}.
 User profile: diet=${user.diet}, allergens=${JSON.stringify(user.allergens)}, defaultBudget=₹${user.budget}.
 Rules:
