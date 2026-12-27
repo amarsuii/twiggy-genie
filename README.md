@@ -64,4 +64,4 @@ Run via `npm run eval` (`scripts/eval.ts`) against `http://localhost:3000` using
 ## Known Limitations
 - Free-tier Gemini (`gemini-3.5-flash-lite`) has a 15 RPM limit; `scripts/eval.ts` paces requests by 4.5s and retries 429s with backoff.
 - In-memory rate limiting on `/api/eval/token` is per-instance.
-- `scripts/eval.ts` and `/api/chat` share `buildGenieSystemPrompt`, all 8 tools, and `GENIE_STEP_LIMIT = 10`; the remaining difference is that `/api/chat` enforces `canPlaceOrderInChat` (earlier-turn `confirmationId` + clear `"yes"`) and omits `confirmHighValue`/`confirmOverBudget` booleans, whereas `scripts/eval.ts` runs single-turn over `/mcp`.
+- `scripts/eval.ts` and `/api/chat` share `buildGenieSystemPrompt`, all 8 tools, and `GENIE_STEP_LIMIT = 10`; however, `scripts/eval.ts` runs single-turn over `/mcp` without `canPlaceOrderInChat` or the chat UI, so the eval score measures the eval harness rather than the multi-turn Genie chat itself.
