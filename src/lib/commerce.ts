@@ -429,7 +429,7 @@ export async function placeOrderForUser(
       `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds request limit ₹${cart.maxTotal}.`
     );
   }
-  if (cart.overProfileBudget && !confirmOverBudget) {
+  if (cart.overProfileBudget && !budgetApproved) {
     throw new Error(
       `GUARDRAIL_BLOCKED: Cart total ₹${cart.totalAmount} exceeds your default budget of ₹${user.budget}. Explicit approval is required.`
     );
