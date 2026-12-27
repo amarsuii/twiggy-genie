@@ -286,4 +286,31 @@ describe("Stage 2 hardening: confirmation, rechecks, concurrency, and isolation"
       /not found/
     );
   });
+
+  it("9. blocks place_order when restaurant is closed", async () => {
+    const hash = computeCartHash([{ dishId: "D0001", quantity: 1 }]);
+    state.confirmations.set("conf-closed", {
+      id: "conf-closed",
+      userId: "user-a",
+      totalAmount: 200,
+      cartHash: hash,
+      requiresHighValueConfirm: false,
+      highValueConfirmed: true,
+      requiresBudgetConfirm: false,
+      budgetConfirmed: true,
+      expiresAt: new Date(Date.now() + 60000),
+      usedAt: null,
+    });
+    state.restaurants.set("R001", {
+      id: "R001",
+      isOpen: false,
+      openHours: "10:00-23:00",
+      lat: 12.9716,
+      lng: 77.5946,
+    });
+
+    await expect(placeOrderForUser(userA, "conf-closed")).rejects.toThrow(
+      /Restaurant is currently closed/
+    );
+  });
 });

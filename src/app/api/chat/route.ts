@@ -1,6 +1,7 @@
 import { google } from "@ai-sdk/google";
 import { convertToModelMessages, stepCountIs, streamText, tool, type UIMessage } from "ai";
 import { z } from "zod";
+import { canPlaceOrderInChat } from "@/lib/chat-guard";
 import { getCurrentUser } from "@/lib/auth";
 import {
   addToCartForUser,
@@ -80,8 +81,13 @@ Rules:
         inputSchema: z.object({
           confirmationId: z.string().min(1),
         }),
-        execute: async ({ confirmationId }) =>
-          placeOrderForUser(user, confirmationId),
+        execute: async ({ confirmationId }) => {
+          const check = canPlaceOrderInChat(messages, confirmationId);
+          if (!check.allowed) {
+            throw new Error(check.reason);
+          }
+          return placeOrderForUser(user, confirmationId);
+        },
       }),
       track_order: tool({
         description: "Track an order's live status.",
