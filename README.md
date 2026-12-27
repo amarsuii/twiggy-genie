@@ -64,3 +64,4 @@ Run via `npm run eval` (`scripts/eval.ts`) against `http://localhost:3000` using
 ## Known Limitations
 - Free-tier Gemini (`gemini-3.5-flash-lite`) has a 15 RPM limit; `scripts/eval.ts` paces requests by 4.5s and retries 429s with backoff.
 - In-memory rate limiting on `/api/eval/token` is per-instance.
+- `scripts/eval.ts` differs from `/api/chat`: it calls `/mcp` with 6 ordering tools (omitting `track_order` and `cancel_order`), uses `stepCountIs(10)` (vs. `stepCountIs(8)` in `/api/chat`), and uses a single-turn eval system prompt without `canPlaceOrderInChat`.
