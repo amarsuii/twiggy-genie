@@ -184,7 +184,8 @@ export async function addToCartForUser(
   user: UserRow,
   dishId: string,
   quantity: number = 1,
-  maxTotal?: number
+  maxTotal?: number,
+  mode: "add" | "set" = "add"
 ) {
   if (quantity < 1 || !Number.isInteger(quantity)) {
     throw new Error("Quantity must be a positive integer.");
@@ -230,19 +231,25 @@ export async function addToCartForUser(
       ? Math.min(maxTotal, currentCart.maxTotal)
       : (maxTotal ?? currentCart.maxTotal);
 
-  const projectedTotal = currentCart.totalAmount + dish.price * quantity;
+  const existing = currentCart.items.find((i) => i.dishId === dishId);
+  const newQty = existing
+    ? mode === "set"
+      ? quantity
+      : existing.quantity + quantity
+    : quantity;
+  const deltaQty = existing ? newQty - existing.quantity : quantity;
+  const projectedTotal = currentCart.totalAmount + dish.price * deltaQty;
   if (effectiveMaxTotal !== null && projectedTotal > effectiveMaxTotal) {
     throw new Error(
       `GUARDRAIL_BLOCKED: Adding this item brings cart total to ₹${projectedTotal}, exceeding the request limit of ₹${effectiveMaxTotal}.`
     );
   }
 
-  const existing = currentCart.items.find((i) => i.dishId === dishId);
   if (existing) {
     await db
       .update(cartItems)
       .set({
-        quantity: existing.quantity + quantity,
+        quantity: newQty,
         ...(effectiveMaxTotal !== null ? { maxTotal: effectiveMaxTotal } : {}),
       })
       .where(eq(cartItems.id, existing.cartItemId));

@@ -55,14 +55,16 @@ Rules:
         execute: async ({ restaurantId }) => getMenuForUser(user, restaurantId),
       }),
       add_to_cart: tool({
-        description: "Add a dish to the cart. Pass max_total if the user stated a spending cap.",
+        description:
+          "Add a dish to the cart. Use mode='set' when changing quantity (e.g. 'make it two'); default 'add'. Pass max_total if the user stated a spending cap.",
         inputSchema: z.object({
           dishId: z.string().min(1),
           quantity: z.number().int().min(1).default(1),
           max_total: z.number().int().positive().optional(),
+          mode: z.enum(["add", "set"]).default("add"),
         }),
-        execute: async ({ dishId, quantity, max_total }) =>
-          addToCartForUser(user, dishId, quantity, max_total),
+        execute: async ({ dishId, quantity, max_total, mode }) =>
+          addToCartForUser(user, dishId, quantity, max_total, mode),
       }),
       view_cart: tool({
         description: "View the current cart.",
