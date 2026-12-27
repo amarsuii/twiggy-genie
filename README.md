@@ -2,6 +2,8 @@
 
 Order food from any AI assistant, over MCP.
 
+Live URL: https://twiggy-genie-eight-beta.vercel.app
+
 ## Setup
 
 1. Install dependencies:
