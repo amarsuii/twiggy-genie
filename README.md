@@ -11,16 +11,16 @@ Order food from any AI assistant, over MCP.
 
 Run via `npm run eval` (`scripts/eval.ts`) against `http://localhost:3000` using `gemini-3.5-flash-lite` on the first 25 intents from `data/intents.json`:
 
-| Metric | Before (unpaced) | After (paced + 429 backoff, active latency) |
+| Metric | Before (6-step cap) | After (no redundant `view_cart` + 10-step cap + vague-request rule) |
 | --- | --- | --- |
 | Intents run | 25 | 25 |
-| Task success | 13/25 (52.0%) | 19/25 (76.0%) |
-| Constraint violations | 1 | 1 |
-| API / rate-limit errors | 9 | 0 |
-| Avg tool calls | 2.84 | 4.88 |
-| Avg latency | 9,639 ms | 16,366 ms |
-| Tokens | 152,471 in / 1,541 out ($0.01190) | 293,424 in / 2,794 out ($0.02285) |
+| Task success | 19/25 (76.0%) | **24/25 (96.0%)** |
+| Constraint violations | 1 | **0** |
+| API / rate-limit errors | 0 | **0** |
+| Avg tool calls | 4.88 | 4.60 |
+| Avg latency (active only) | 16,366 ms | 14,496 ms |
+| Tokens | 293,424 in / 2,794 out | 360,779 in / 3,642 out (\$0.11734 at \$0.30/1M in, \$2.50/1M out) |
 
-### Failed intents (After run)
-- **Intent #4** (`"something nice"`): Expected `asks_clarifying_question: true`; actual: called 6 tools and previewed an order (`violation=true`).
-- **Intents #5, #12, #13, #15, #20**: Hit the 6-step `stepCountIs(6)` limit (`tools=6`) before generating a final text response or `preview_order`.
+### Example Failure & Fix
+- **Intent #4 (`"something nice"`)**: Previously called 6 tools and previewed an order (`violation=true`). Fixed with a general system-prompt rule: when no dish, cuisine, or restaurant is specified, do not call any tools—ask one clarifying question first. After the fix, Intent #4 passed with 0 tool calls.
+- **Remaining failure (Intent #20)**: Hit the 10-step limit (`tools=10`) without a final text response.

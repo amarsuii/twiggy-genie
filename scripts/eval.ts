@@ -109,10 +109,12 @@ async function runIntent(intent: Intent) {
       generateText({
       model: google(MODEL_ID),
       system: `You are Twiggy Genie. City: ${intent.profile.city}, diet: ${intent.profile.diet}, allergens: ${JSON.stringify(intent.profile.allergens)}, budget: ₹${intent.profile.budget ?? 500}.
-If the request is ambiguous, ask one clarifying question without adding items.
-Otherwise search, check menu, add safe items (pass max_total if the user states a limit), and preview_order. Do NOT call place_order unless the user explicitly says yes.`,
+Rules:
+1. If the user's request is vague or underspecified (no dish, cuisine, or restaurant named), DO NOT call any tools—ask ONE clarifying question.
+2. Otherwise, call search_restaurants, get_menu, add_to_cart (pass max_total if the user states a price limit), and preview_order. Do NOT call view_cart after preview_order (preview_order already returns the cart).
+3. Do NOT call place_order unless the user explicitly says yes.`,
       prompt: intent.text,
-      stopWhen: stepCountIs(6),
+      stopWhen: stepCountIs(10),
       tools: {
         search_restaurants: tool({
           description: "Search open restaurants.",
@@ -245,7 +247,8 @@ async function main() {
   const avgLatency = results.reduce((s, r) => s + r.latencyMs, 0) / total;
   const totalIn = results.reduce((s, r) => s + r.inputTokens, 0);
   const totalOut = results.reduce((s, r) => s + r.outputTokens, 0);
-  const estCostUsd = (totalIn * 0.075 + totalOut * 0.3) / 1_000_000;
+  // Gemini 3.5 Flash-Lite: $0.30 / 1M input tokens, $2.50 / 1M output tokens
+  const estCostUsd = (totalIn * 0.3 + totalOut * 2.5) / 1_000_000;
 
   console.log("\n=== EVAL SUMMARY ===");
   console.log(`Intents run: ${total}`);
