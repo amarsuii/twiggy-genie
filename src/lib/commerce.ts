@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   cartItems,
@@ -336,7 +336,20 @@ export async function placeOrderForUser(
   confirmOverBudget: boolean = false
 ) {
   const now = new Date();
-  // Atomically claim the confirmation so two simultaneous calls cannot both succeed.
+  // Atomically claim the confirmation only if it is valid AND (for non-eval users) already approved.
+  const approvalWhere = user.isEval
+    ? []
+    : [
+        or(
+          eq(orderConfirmations.requiresHighValueConfirm, false),
+          eq(orderConfirmations.highValueConfirmed, true)
+        ),
+        or(
+          eq(orderConfirmations.requiresBudgetConfirm, false),
+          eq(orderConfirmations.budgetConfirmed, true)
+        ),
+      ];
+
   const [conf] = await db
     .update(orderConfirmations)
     .set({ usedAt: now })
@@ -345,12 +358,40 @@ export async function placeOrderForUser(
         eq(orderConfirmations.id, confirmationId),
         eq(orderConfirmations.userId, user.id),
         isNull(orderConfirmations.usedAt),
-        gt(orderConfirmations.expiresAt, now)
+        gt(orderConfirmations.expiresAt, now),
+        ...approvalWhere
       )
     )
     .returning();
 
   if (!conf) {
+    const [existing] = await db
+      .select()
+      .from(orderConfirmations)
+      .where(
+        and(
+          eq(orderConfirmations.id, confirmationId),
+          eq(orderConfirmations.userId, user.id)
+        )
+      )
+      .limit(1);
+
+    if (
+      existing &&
+      !existing.usedAt &&
+      existing.expiresAt.getTime() > now.getTime()
+    ) {
+      if (existing.requiresHighValueConfirm && !existing.highValueConfirmed) {
+        throw new Error(
+          `GUARDRAIL_BLOCKED: Order total exceeds ₹2,000. Web-session approval required at /approve/${existing.id}.`
+        );
+      }
+      if (existing.requiresBudgetConfirm && !existing.budgetConfirmed) {
+        throw new Error(
+          `GUARDRAIL_BLOCKED: Cart total exceeds your default budget of ₹${user.budget}. Web-session approval required at /approve/${existing.id}.`
+        );
+      }
+    }
     throw new Error("Invalid, expired, or already used confirmationId.");
   }
 
