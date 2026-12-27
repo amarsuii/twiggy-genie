@@ -2,6 +2,7 @@ import { google } from "@ai-sdk/google";
 import { convertToModelMessages, stepCountIs, streamText, tool, type UIMessage } from "ai";
 import { z } from "zod";
 import { canPlaceOrderInChat } from "@/lib/chat-guard";
+import { buildGenieSystemPrompt, GENIE_STEP_LIMIT } from "@/lib/genie-prompt";
 import { getCurrentUser } from "@/lib/auth";
 import {
   addToCartForUser,
@@ -27,15 +28,14 @@ export async function POST(req: Request) {
   const modelId = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
   const result = streamText({
     model: google(modelId),
-    system: `You are Twiggy Genie, a helpful food-ordering assistant for ${user.city}.
-User profile: diet=${user.diet}, allergens=${JSON.stringify(user.allergens)}, defaultBudget=₹${user.budget}.
-Rules:
-1. If the user's request is ambiguous (e.g., "something nice"), ask ONE clarifying question before adding items.
-2. Always respect diet, allergens, and any price limit stated by the user (pass max_total to add_to_cart and preview_order when the user specifies a limit like "under 300").
-3. Always call preview_order and wait for the user to explicitly say "yes" before calling place_order.
-4. If preview_order returns an approvalUrl (for orders over ₹2,000 or over profile budget), show the user the approval link and ask them to open it and approve the order before you call place_order. Never attempt to bypass or self-approve.`,
+    system: buildGenieSystemPrompt({
+      city: user.city,
+      diet: user.diet,
+      allergens: user.allergens,
+      budget: user.budget,
+    }),
     messages: await convertToModelMessages(messages),
-    stopWhen: stepCountIs(8),
+    stopWhen: stepCountIs(GENIE_STEP_LIMIT),
     tools: {
       search_restaurants: tool({
         description: "Search open restaurants in the user's city.",

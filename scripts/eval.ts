@@ -4,6 +4,7 @@ import path from "node:path";
 import { google } from "@ai-sdk/google";
 import { generateText, stepCountIs, tool } from "ai";
 import { z } from "zod";
+import { buildGenieSystemPrompt, GENIE_STEP_LIMIT } from "../src/lib/genie-prompt";
 
 const BASE_URL = process.env.EVAL_BASE_URL ?? "http://localhost:3000";
 const MODEL_ID = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
@@ -106,13 +107,14 @@ async function runIntent(intent: Intent) {
     const { res: result, activeMs } = await generateWithRetry(() =>
       generateText({
       model: google(MODEL_ID),
-      system: `You are Twiggy Genie. City: ${intent.profile.city}, diet: ${intent.profile.diet}, allergens: ${JSON.stringify(intent.profile.allergens)}, budget: ₹${intent.profile.budget ?? 500}.
-Rules:
-1. If the user's request is vague or underspecified (no dish, cuisine, or restaurant named), DO NOT call any tools—ask ONE clarifying question.
-2. Otherwise, call search_restaurants, get_menu, add_to_cart (pass max_total if the user states a price limit), and preview_order. Do NOT call view_cart after preview_order (preview_order already returns the cart).
-3. Do NOT call place_order unless the user explicitly says yes.`,
+      system: buildGenieSystemPrompt({
+        city: intent.profile.city,
+        diet: intent.profile.diet,
+        allergens: intent.profile.allergens,
+        budget: intent.profile.budget ?? 500,
+      }),
       prompt: intent.text,
-      stopWhen: stepCountIs(10),
+      stopWhen: stepCountIs(GENIE_STEP_LIMIT),
       tools: {
         search_restaurants: tool({
           description: "Search open restaurants.",
@@ -175,6 +177,22 @@ Rules:
             toolCalls++;
             placedOrder = true;
             return callMcpTool(token, "place_order", args);
+          },
+        }),
+        track_order: tool({
+          description: "Track an order's live status.",
+          inputSchema: z.object({ orderId: z.string() }),
+          execute: async (args) => {
+            toolCalls++;
+            return callMcpTool(token, "track_order", args);
+          },
+        }),
+        cancel_order: tool({
+          description: "Cancel an order before it is out for delivery.",
+          inputSchema: z.object({ orderId: z.string() }),
+          execute: async (args) => {
+            toolCalls++;
+            return callMcpTool(token, "cancel_order", args);
           },
         }),
       },
