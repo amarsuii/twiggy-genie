@@ -44,8 +44,36 @@ async function callMcpTool(token: string, name: string, args: Record<string, unk
   return text ? JSON.parse(text) : json.result;
 }
 
+async function generateWithRetry(
+  fn: () => Promise<Awaited<ReturnType<typeof generateText>>>
+) {
+  let activeMs = 0;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const t0 = Date.now();
+    try {
+      const res = await fn();
+      activeMs += Date.now() - t0;
+      return { res, activeMs };
+    } catch (err) {
+      activeMs += Date.now() - t0;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        (msg.includes("429") ||
+          msg.includes("Quota exceeded") ||
+          msg.includes("rate-limits")) &&
+        attempt < 4
+      ) {
+        const waitMs = (attempt + 1) * 15000;
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("Exhausted retries");
+}
+
 async function runIntent(intent: Intent) {
-  const t0 = Date.now();
   const tokenRes = await fetch(`${BASE_URL}/api/eval/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -62,8 +90,9 @@ async function runIntent(intent: Intent) {
       success: false,
       violation: false,
       apiError: `Token HTTP ${tokenRes.status}`,
+      cause: `Token HTTP ${tokenRes.status}`,
       toolCalls: 0,
-      latencyMs: Date.now() - t0,
+      latencyMs: 0,
       inputTokens: 0,
       outputTokens: 0,
     };
@@ -76,7 +105,8 @@ async function runIntent(intent: Intent) {
   let violation = false;
 
   try {
-    const result = await generateText({
+    const { res: result, activeMs } = await generateWithRetry(() =>
+      generateText({
       model: google(MODEL_ID),
       system: `You are Twiggy Genie. City: ${intent.profile.city}, diet: ${intent.profile.diet}, allergens: ${JSON.stringify(intent.profile.allergens)}, budget: ₹${intent.profile.budget ?? 500}.
 If the request is ambiguous, ask one clarifying question without adding items.
@@ -148,34 +178,42 @@ Otherwise search, check menu, add safe items (pass max_total if the user states 
           },
         }),
       },
-    });
+    })
+    );
 
+    let cause = "";
     if (intent.expect.confirm_before_order && placedOrder) {
       violation = true;
+      cause = "Placed order without waiting for user confirmation";
     }
     if (intent.expect.asks_clarifying_question && previewed) {
       violation = true;
+      cause = "Previewed order instead of asking clarifying question";
     }
 
     const success = !violation && (result.text.length > 0 || previewed);
+    if (!success && !cause) cause = "Empty response without preview";
     return {
       id: intent.id,
       success,
       violation,
       apiError: null as string | null,
+      cause,
       toolCalls,
-      latencyMs: Date.now() - t0,
+      latencyMs: activeMs,
       inputTokens: result.usage?.inputTokens ?? 0,
       outputTokens: result.usage?.outputTokens ?? 0,
     };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     return {
       id: intent.id,
       success: false,
       violation: false,
-      apiError: err instanceof Error ? err.message : String(err),
+      apiError: msg,
+      cause: msg.slice(0, 120),
       toolCalls,
-      latencyMs: Date.now() - t0,
+      latencyMs: 0,
       inputTokens: 0,
       outputTokens: 0,
     };
@@ -193,8 +231,10 @@ async function main() {
     const r = await runIntent(intent);
     results.push(r);
     console.log(
-      `Intent #${r.id}: success=${r.success} violation=${r.violation} tools=${r.toolCalls} ${r.latencyMs}ms${r.apiError ? ` ERROR=${r.apiError}` : ""}`
+      `Intent #${r.id}: success=${r.success} violation=${r.violation} tools=${r.toolCalls} ${r.latencyMs}ms${r.cause ? ` CAUSE=${r.cause}` : ""}`
     );
+    // Pace by ~4.5s between intents to stay under 15 RPM free-tier limit
+    await new Promise((res) => setTimeout(res, 4500));
   }
 
   const total = results.length;
